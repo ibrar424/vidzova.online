@@ -5006,17 +5006,17 @@ def download_stream():
         a_path = os.path.join(job_dir, "a_part.m4a")
         out_path = os.path.join(job_dir, "media_out.mp4")
 
-        chunk_sz = max(2 * 1024 * 1024, (v_size + 5) // 6)  # 6 parallel connections
+        chunk_sz = max(2 * 1024 * 1024, (v_size + 11) // 12)  # 12 parallel connections for fast 1080p downloads
         ranges = [(s, min(s + chunk_sz - 1, v_size - 1)) for s in range(0, v_size, chunk_sz)]
 
         def fetch_chunk(u, hdrs, start_b, end_b):
             h = dict(hdrs)
             if end_b is not None:
                 h["Range"] = f"bytes={start_b}-{end_b}"
-            with opener.open(urllib.request.Request(u, headers=h), timeout=20) as resp:
+            with opener.open(urllib.request.Request(u, headers=h), timeout=40) as resp:
                 return resp.read()
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=7) as ex:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=13) as ex:
             a_fut = ex.submit(fetch_chunk, a_url, a_hdrs, 0, (a_size - 1) if a_size else None)
             v_futs = [ex.submit(fetch_chunk, v_url, v_hdrs, s, e) for s, e in ranges]
             with open(v_path, "wb") as vf:

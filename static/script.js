@@ -1029,10 +1029,10 @@ document.addEventListener("DOMContentLoaded", () => {
               progressPercentText.textContent = `${prepPct}%`;
               progressBarFill.style.width = `${prepPct}%`;
             }
-          }, 280);
+          }, 350);
 
           try {
-            const dlResp = await fetch(instantUrl);
+            const dlResp = await fetch(instantUrl, { cache: "no-store" });
             clearInterval(prepInterval);
 
             const ctype = (dlResp.headers.get("content-type") || "").toLowerCase();
@@ -1069,7 +1069,6 @@ document.addEventListener("DOMContentLoaded", () => {
                   const speedBps = receivedBytes / elapsedSec;
                   let pct;
                   if (totalBytes > 0) {
-                    // Map real transfer progress cleanly from basePct -> 99%
                     pct = Math.min(99, Math.max(basePct, Math.round(basePct + ((receivedBytes / totalBytes) * (99 - basePct)))));
                     progressBytesText.textContent = `${fmtBytes(receivedBytes)} / ${fmtBytes(totalBytes)}`;
                   } else {
@@ -1105,6 +1104,24 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
           } catch (streamErr) {
             clearInterval(prepInterval);
+            // If browser fetch() dropped a long-running large-file connection (Failed to fetch / network error),
+            // automatically hand off to the browser's native download manager so the file still saves cleanly!
+            const msgLow = String(streamErr && streamErr.message || "").toLowerCase();
+            if (msgLow.includes("failed to fetch") || msgLow.includes("networkerror") || msgLow.includes("load failed")) {
+              progressStatusText.textContent = `Handing off "${currentVideo.title || 'video'}.${safeExt}" to browser download manager...`;
+              progressPercentText.textContent = "100%";
+              progressBarFill.style.width = "100%";
+              progressBytesText.textContent = "Native browser download started";
+              progressSpeedText.textContent = "Active";
+              mainDownloadBtn.disabled = false;
+              const a = document.createElement("a");
+              a.href = instantUrl;
+              a.download = `${currentVideo.title || "download"}.${safeExt}`;
+              document.body.appendChild(a);
+              a.click();
+              setTimeout(() => a.remove(), 500);
+              return;
+            }
             throw streamErr;
           }
         }
