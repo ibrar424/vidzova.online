@@ -4049,10 +4049,10 @@ def get_video_info():
                     "has_ffmpeg": FFMPEG_PATH is not None,
                     "formats": {
                         "combined": [
-                            {"format_id": "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best", "ext": "MP4", "quality": "1080p", "height": 1080, "fps": 30, "category": "combined", "has_audio": True, "has_video": True, "filesize_str": "Full HD", "direct_url": "", "label": "MP4 1080p", "badge": "FHD"},
-                            {"format_id": "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best", "ext": "MP4", "quality": "720p", "height": 720, "fps": 30, "category": "combined", "has_audio": True, "has_video": True, "filesize_str": "HD", "direct_url": "", "label": "MP4 720p", "badge": "HD"},
-                            {"format_id": "bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480]/best", "ext": "MP4", "quality": "480p", "height": 480, "fps": 30, "category": "combined", "has_audio": True, "has_video": True, "filesize_str": "SD", "direct_url": "", "label": "MP4 480p", "badge": "SD"},
-                            {"format_id": "18/bestvideo[height<=360][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=360]+bestaudio/best[height<=360]/best", "ext": "MP4", "quality": "360p", "height": 360, "fps": 30, "category": "combined", "has_audio": True, "has_video": True, "filesize_str": "Fast", "direct_url": "", "label": "MP4 360p", "badge": "SD"},
+                            {"format_id": "bestvideo[height<=1080][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best", "ext": "MP4", "quality": "1080p", "height": 1080, "fps": 30, "category": "combined", "has_audio": True, "has_video": True, "filesize_str": "Full HD", "direct_url": "", "label": "MP4 1080p", "badge": "FHD"},
+                            {"format_id": "bestvideo[height<=720][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best", "ext": "MP4", "quality": "720p", "height": 720, "fps": 30, "category": "combined", "has_audio": True, "has_video": True, "filesize_str": "HD", "direct_url": "", "label": "MP4 720p", "badge": "HD"},
+                            {"format_id": "bestvideo[height<=480][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=480][ext=mp4]+bestaudio[ext=m4a]/best[height<=480]/best", "ext": "MP4", "quality": "480p", "height": 480, "fps": 30, "category": "combined", "has_audio": True, "has_video": True, "filesize_str": "SD", "direct_url": "", "label": "MP4 480p", "badge": "SD"},
+                            {"format_id": "18/bestvideo[height<=360][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=360]+bestaudio/best[height<=360]/best", "ext": "MP4", "quality": "360p", "height": 360, "fps": 30, "category": "combined", "has_audio": True, "has_video": True, "filesize_str": "Fast", "direct_url": "", "label": "MP4 360p", "badge": "SD"},
                         ],
                         "video_only": [],
                         "audio": [
@@ -4964,6 +4964,7 @@ def download_stream():
     target_format = "bestaudio[ext=m4a]/bestaudio/best" if is_audio_only else format_id
     ydl_opts.update({
         "format": target_format,
+        "format_sort": ["vcodec:h264", "acodec:m4a", "ext:mp4:m4a"],
         "outtmpl": outtmpl,
     })
     if FFMPEG_PATH and is_audio_only and (ext_hint == "mp3" or "mp3" in format_id):
@@ -5074,8 +5075,8 @@ def download_stream():
         fb_last_err = e
         # Try proxy-free extraction across resilient YouTube clients when proxy returns 407/402 or fails
         fallback_attempts = [
-            (False, ["android_vr", "android"], "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[ext=mp4]/18/best"),
-            (False, ["android", "web_embedded"], "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/18/best"),
+            (False, ["android_vr", "android"], "bestvideo[height<=1080][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/18/best"),
+            (False, ["android", "web_embedded"], "bestvideo[height<=720][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/18/best"),
             (False, ["ios", "mweb"], "18/best[ext=mp4]/best"),
         ] if is_youtube_url(url) else [(False, None, target_format)]
 
