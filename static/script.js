@@ -996,7 +996,7 @@ document.addEventListener("DOMContentLoaded", () => {
           window.location.hostname.includes("vidzova.online") ||
           window.location.hostname.includes("vercel.app");
 
-        // Zero-round-trip instant stream trigger on cloud (saves ~1s per download)
+        // Zero-round-trip instant stream trigger on cloud (with error detection so failed streams never show fake 100%)
         if (isCloudHost) {
           const safeExt = (selectedFormat.ext || "mp4").toLowerCase();
           const params = new URLSearchParams({
@@ -1009,18 +1009,55 @@ document.addEventListener("DOMContentLoaded", () => {
             params.set("direct_url", selectedFormat.direct_url);
           }
           const instantUrl = `${activeApiBase}/api/download-stream?${params.toString()}`;
-          progressStatusText.textContent = `Downloading "${currentVideo.title || 'video'}.${safeExt}"...`;
-          progressPercentText.textContent = "100%";
-          progressBarFill.style.width = "100%";
-          progressBytesText.textContent = isDirectMedia ? "Instant direct stream started..." : "High-speed server stream started...";
-          mainDownloadBtn.disabled = false;
-          const a = document.createElement("a");
-          a.href = instantUrl;
-          a.download = `${currentVideo.title || "download"}.${safeExt}`;
-          document.body.appendChild(a);
-          a.click();
-          setTimeout(() => a.remove(), 500);
-          return;
+          progressStatusText.textContent = `Preparing "${currentVideo.title || 'video'}.${safeExt}"...`;
+          progressPercentText.textContent = "50%";
+          progressBarFill.style.width = "50%";
+          progressBytesText.textContent = isDirectMedia ? "Connecting to direct media stream..." : "Preparing high-speed server stream...";
+
+          if (isDirectMedia) {
+            progressStatusText.textContent = `Downloading "${currentVideo.title || 'video'}.${safeExt}"...`;
+            progressPercentText.textContent = "100%";
+            progressBarFill.style.width = "100%";
+            progressBytesText.textContent = "Instant direct stream started!";
+            mainDownloadBtn.disabled = false;
+            const a = document.createElement("a");
+            a.href = instantUrl;
+            a.download = `${currentVideo.title || "download"}.${safeExt}`;
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => a.remove(), 500);
+            return;
+          }
+
+          // For server-merged/proxy streams (YouTube, Reddit, MP3), fetch headers/blob or stream via fetch so errors are clearly shown instead of hanging/pending!
+          try {
+            const dlResp = await fetch(instantUrl);
+            const ctype = (dlResp.headers.get("content-type") || "").toLowerCase();
+            if (!dlResp.ok || ctype.includes("application/json")) {
+              let errMsg = "Download server could not process this video. Please try another quality or try again.";
+              try {
+                const errJson = await dlResp.json();
+                if (errJson && errJson.error) errMsg = errJson.error;
+              } catch {}
+              throw new Error(errMsg);
+            }
+            const blob = await dlResp.blob();
+            const blobUrl = URL.createObjectURL(blob);
+            progressStatusText.textContent = `Saved "${currentVideo.title || 'video'}.${safeExt}"!`;
+            progressPercentText.textContent = "100%";
+            progressBarFill.style.width = "100%";
+            progressBytesText.textContent = `${(blob.size / (1024 * 1024)).toFixed(2)} MB downloaded`;
+            mainDownloadBtn.disabled = false;
+            const a = document.createElement("a");
+            a.href = blobUrl;
+            a.download = `${currentVideo.title || "download"}.${safeExt}`;
+            document.body.appendChild(a);
+            a.click();
+            setTimeout(() => { a.remove(); URL.revokeObjectURL(blobUrl); }, 2000);
+            return;
+          } catch (streamErr) {
+            throw streamErr;
+          }
         }
 
         const res = await fetch(`${activeApiBase}/api/download-start`, {
