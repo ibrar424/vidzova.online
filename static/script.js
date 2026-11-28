@@ -996,7 +996,7 @@ document.addEventListener("DOMContentLoaded", () => {
           window.location.hostname.includes("vidzova.online") ||
           window.location.hostname.includes("vercel.app");
 
-        // Zero-round-trip instant stream trigger on cloud (with error detection so failed streams never show fake 100%)
+        // Real-time 1% -> 100% live progress bar on cloud using ReadableStream byte tracking + live MB/s speed!
         if (isCloudHost) {
           const safeExt = (selectedFormat.ext || "mp4").toLowerCase();
           const params = new URLSearchParams({
@@ -1009,29 +1009,32 @@ document.addEventListener("DOMContentLoaded", () => {
             params.set("direct_url", selectedFormat.direct_url);
           }
           const instantUrl = `${activeApiBase}/api/download-stream?${params.toString()}`;
+          const fmtBytes = (b) => {
+            if (!b || b <= 0) return "0 B";
+            if (b < 1024 * 1024) return `${(b / 1024).toFixed(1)} KB`;
+            return `${(b / (1024 * 1024)).toFixed(2)} MB`;
+          };
+
+          // Phase 1 (1% -> 28%): Smoothly animate while server prepares/merges the HD stream
+          let prepPct = 1;
           progressStatusText.textContent = `Preparing "${currentVideo.title || 'video'}.${safeExt}"...`;
-          progressPercentText.textContent = "50%";
-          progressBarFill.style.width = "50%";
-          progressBytesText.textContent = isDirectMedia ? "Connecting to direct media stream..." : "Preparing high-speed server stream...";
+          progressPercentText.textContent = "1%";
+          progressBarFill.style.width = "1%";
+          progressBytesText.textContent = isDirectMedia ? "Connecting to media CDN..." : "Preparing & merging HD video + audio...";
+          progressSpeedText.textContent = "";
 
-          if (isDirectMedia) {
-            progressStatusText.textContent = `Downloading "${currentVideo.title || 'video'}.${safeExt}"...`;
-            progressPercentText.textContent = "100%";
-            progressBarFill.style.width = "100%";
-            progressBytesText.textContent = "Instant direct stream started!";
-            mainDownloadBtn.disabled = false;
-            const a = document.createElement("a");
-            a.href = instantUrl;
-            a.download = `${currentVideo.title || "download"}.${safeExt}`;
-            document.body.appendChild(a);
-            a.click();
-            setTimeout(() => a.remove(), 500);
-            return;
-          }
+          const prepInterval = setInterval(() => {
+            if (prepPct < 28) {
+              prepPct += 1;
+              progressPercentText.textContent = `${prepPct}%`;
+              progressBarFill.style.width = `${prepPct}%`;
+            }
+          }, 280);
 
-          // For server-merged/proxy streams (YouTube, Reddit, MP3), fetch headers/blob or stream via fetch so errors are clearly shown instead of hanging/pending!
           try {
             const dlResp = await fetch(instantUrl);
+            clearInterval(prepInterval);
+
             const ctype = (dlResp.headers.get("content-type") || "").toLowerCase();
             if (!dlResp.ok || ctype.includes("application/json")) {
               let errMsg = "Download server could not process this video. Please try another quality or try again.";
@@ -1041,21 +1044,67 @@ document.addEventListener("DOMContentLoaded", () => {
               } catch {}
               throw new Error(errMsg);
             }
-            const blob = await dlResp.blob();
+
+            const totalBytes = parseInt(dlResp.headers.get("content-length") || "0", 10);
+            const startTime = performance.now();
+            const chunks = [];
+            let receivedBytes = 0;
+            const basePct = Math.max(prepPct, 10);
+
+            progressStatusText.textContent = `Downloading "${currentVideo.title || 'video'}.${safeExt}"...`;
+
+            if (dlResp.body && typeof dlResp.body.getReader === "function") {
+              const reader = dlResp.body.getReader();
+              let lastUiUpdate = 0;
+              while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                chunks.push(value);
+                receivedBytes += value.byteLength;
+
+                const now = performance.now();
+                if (now - lastUiUpdate >= 60) {
+                  lastUiUpdate = now;
+                  const elapsedSec = Math.max((now - startTime) / 1000, 0.05);
+                  const speedBps = receivedBytes / elapsedSec;
+                  let pct;
+                  if (totalBytes > 0) {
+                    // Map real transfer progress cleanly from basePct -> 99%
+                    pct = Math.min(99, Math.max(basePct, Math.round(basePct + ((receivedBytes / totalBytes) * (99 - basePct)))));
+                    progressBytesText.textContent = `${fmtBytes(receivedBytes)} / ${fmtBytes(totalBytes)}`;
+                  } else {
+                    pct = Math.min(95, basePct + Math.round(65 * (1 - Math.exp(-receivedBytes / (8 * 1024 * 1024)))));
+                    progressBytesText.textContent = `${fmtBytes(receivedBytes)} downloaded`;
+                  }
+                  progressPercentText.textContent = `${pct}%`;
+                  progressBarFill.style.width = `${pct}%`;
+                  progressSpeedText.textContent = `${fmtBytes(speedBps)}/s`;
+                }
+              }
+            } else {
+              const fallbackBuf = await dlResp.arrayBuffer();
+              chunks.push(new Uint8Array(fallbackBuf));
+              receivedBytes = fallbackBuf.byteLength;
+            }
+
+            const blob = new Blob(chunks, { type: ctype || "application/octet-stream" });
             const blobUrl = URL.createObjectURL(blob);
-            progressStatusText.textContent = `Saved "${currentVideo.title || 'video'}.${safeExt}"!`;
+            progressStatusText.textContent = `Completed! Saving "${currentVideo.title || 'video'}.${safeExt}"`;
             progressPercentText.textContent = "100%";
             progressBarFill.style.width = "100%";
-            progressBytesText.textContent = `${(blob.size / (1024 * 1024)).toFixed(2)} MB downloaded`;
+            progressBytesText.textContent = `${fmtBytes(blob.size)} / ${fmtBytes(blob.size)}`;
+            progressSpeedText.textContent = "Done ✓";
             mainDownloadBtn.disabled = false;
+
             const a = document.createElement("a");
             a.href = blobUrl;
             a.download = `${currentVideo.title || "download"}.${safeExt}`;
             document.body.appendChild(a);
             a.click();
-            setTimeout(() => { a.remove(); URL.revokeObjectURL(blobUrl); }, 2000);
+            setTimeout(() => { a.remove(); URL.revokeObjectURL(blobUrl); }, 2500);
             return;
           } catch (streamErr) {
+            clearInterval(prepInterval);
             throw streamErr;
           }
         }
