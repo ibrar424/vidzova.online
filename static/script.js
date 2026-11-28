@@ -348,7 +348,7 @@ document.addEventListener("DOMContentLoaded", () => {
       }
       if (activeSampleChip) {
         activeSampleChip.textContent = "📌 Pinterest Sample Pin";
-        activeSampleChip.dataset.url = "https://www.pinterest.com/pin/58969076305194654/";
+        activeSampleChip.dataset.url = "https://www.pinterest.com/pin/664281013778109217/";
         activeSampleChip.className = "sf-sample-chip sf-chip-pin";
       }
     } else if (platform === "Amazon") {
@@ -543,7 +543,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   if (tryPinterestBtn) {
     tryPinterestBtn.addEventListener("click", () => {
-      const samplePin = "https://www.pinterest.com/pin/58969076305194654/";
+      const samplePin = "https://www.pinterest.com/pin/664281013778109217/";
       setActivePlatform("Pinterest", true, true);
       videoUrlInput.value = samplePin;
       clearInputBtn.classList.remove("hidden");

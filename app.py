@@ -257,8 +257,10 @@ def normalize_url(url: str) -> str:
 
 def extract_pinterest_pin(url: str):
     """
-    Custom Pinterest Pin extractor supporting Video Pins (MP4/HLS),
-    Animated GIF Pins, and High-Resolution Image Pins (JPG/PNG).
+    Instant Direct Pinterest Video, GIF & Original Image Extractor.
+    Extracts direct progressive H.264+AAC MP4 streams (1080p/720p/540p/480p/360p/240p) from v1.pinimg.com
+    (completely bypassing broken m3u8 HLS streams that cause yt-dlp empty file / pending download errors),
+    plus original uncompressed images and animated GIFs.
     """
     req = urllib.request.Request(
         url,
@@ -293,24 +295,69 @@ def extract_pinterest_pin(url: str):
     title = get_meta("og:title") or get_meta("twitter:title")
     if not title:
         t_match = re.search(r"<title[^>]*>([^<]+)</title>", page_html, re.IGNORECASE)
-        title = html.unescape(t_match.group(1)).strip() if t_match else f"Pinterest Pin {pin_id}"
-    title = re.sub(r"\s*\|\s*Pinterest.*$", "", title, flags=re.IGNORECASE).strip() or f"Pinterest Pin {pin_id}"
+        title = html.unescape(t_match.group(1)).strip() if t_match else ""
+    if not title:
+        h1_m = re.search(r'"title"\s*:\s*"([^"]{2,120})"', clean_html)
+        if h1_m:
+            title = html.unescape(h1_m.group(1)).strip()
+    title = re.sub(r"\s*\|\s*Pinterest.*$", "", title or "", flags=re.IGNORECASE).strip() or f"Pinterest Pin {pin_id}"
 
     thumbnail = get_meta("og:image") or get_meta("twitter:image")
     uploader = get_meta("pinterestapp:pinboard") or "Pinterest Creator"
 
-    mp4_urls = []
+    # Pinterest static UI assets/logos that appear in every page bundle and must be ignored
+    PIN_UI_ASSETS = {
+        "d53b014d86a6b6761bf649a0ed813c2b",
+        "60257996e4083e2e1d526c8a86a31022",
+    }
+
+    raw_mp4_urls = []
     seen_urls = set()
-    for m in re.finditer(r"https://v1\.pinimg\.com/videos/[^\s\"'<>\\]+?\.mp4", clean_html):
+    for m in re.finditer(r"https://v\d*\.pinimg\.com/videos/[^\s\"'<>\\]+?\.mp4", clean_html):
         v_url = m.group(0)
         if v_url not in seen_urls:
             seen_urls.add(v_url)
-            mp4_urls.append(v_url)
+            raw_mp4_urls.append(v_url)
 
     og_video = get_meta("og:video") or get_meta("og:video:secure_url")
     if og_video and og_video.endswith(".mp4") and og_video not in seen_urls:
         seen_urls.add(og_video)
-        mp4_urls.insert(0, og_video)
+        raw_mp4_urls.insert(0, og_video)
+
+    # Prefer universal H.264+AAC MP4 URLs (/720p/, /mc/720p/, /av1Mp4-control-v4/, /expMp4/) over AV1-only or HEVC-only variants
+    def _score_pin_mp4(u: str):
+        tier = 1
+        if "/720p/" in u or "/1080p/" in u:
+            tier = 5
+        elif "control-v4" in u:
+            tier = 4
+        elif "expMp4" in u:
+            tier = 3
+        elif "hevc" in u.lower() or "av1mp4-enabled" in u.lower():
+            tier = 0
+        res = 720
+        if "1080" in u:
+            res = 1080
+        elif "720" in u:
+            res = 720
+        elif "540" in u:
+            res = 540
+        elif "480" in u:
+            res = 480
+        elif "360" in u:
+            res = 360
+        elif "240" in u:
+            res = 240
+        return (res, tier)
+
+    raw_mp4_urls.sort(key=_score_pin_mp4, reverse=True)
+    mp4_by_res = {}
+    for v_url in raw_mp4_urls:
+        res, tier = _score_pin_mp4(v_url)
+        if tier == 0 and any(_score_pin_mp4(x)[0] == res and _score_pin_mp4(x)[1] > 0 for x in raw_mp4_urls):
+            continue
+        if res not in mp4_by_res:
+            mp4_by_res[res] = v_url
 
     orig_images = []
     for pattern in [
@@ -320,9 +367,40 @@ def extract_pinterest_pin(url: str):
     ]:
         for m in re.finditer(pattern, clean_html, re.IGNORECASE):
             img_url = m.group(0)
+            if any(asset in img_url for asset in PIN_UI_ASSETS):
+                continue
             if img_url not in seen_urls:
                 seen_urls.add(img_url)
                 orig_images.append(img_url)
+
+    # Fallback to Pinterest widgets pidgets JSON API if page HTML did not contain direct image URLs
+    if not mp4_by_res and not orig_images:
+        try:
+            w_url = f"https://widgets.pinterest.com/v3/pidgets/pins/info/?pin_ids={pin_id}&sub=www&base_scheme=https"
+            with urllib.request.urlopen(urllib.request.Request(w_url, headers={"User-Agent": BROWSER_UA}), timeout=8) as wr:
+                wj = json.loads(wr.read().decode("utf-8", errors="ignore"))
+                p_info = (wj.get("data") or [{}])[0]
+                if p_info.get("description") and title.startswith("Pinterest Pin"):
+                    title = html.unescape(p_info["description"]).strip()[:90]
+                pinner = (p_info.get("pinner") or {}).get("full_name")
+                if pinner:
+                    uploader = pinner
+                imgs_dict = p_info.get("images") or {}
+                for sz_k in ("originals", "736x", "564x", "236x"):
+                    im_u = (imgs_dict.get(sz_k) or {}).get("url")
+                    if im_u and not any(a in im_u for a in PIN_UI_ASSETS):
+                        orig_cand = re.sub(r"https://i\.pinimg\.com/\d+x/", "https://i.pinimg.com/originals/", im_u)
+                        if orig_cand not in seen_urls:
+                            seen_urls.add(orig_cand)
+                            orig_images.append(orig_cand)
+                        if im_u not in seen_urls:
+                            seen_urls.add(im_u)
+                            orig_images.append(im_u)
+        except Exception:
+            pass
+
+    if thumbnail and any(a in thumbnail for a in PIN_UI_ASSETS):
+        thumbnail = None
 
     if thumbnail and thumbnail not in seen_urls:
         orig_images.append(thumbnail)
@@ -332,22 +410,14 @@ def extract_pinterest_pin(url: str):
 
     combined_formats = []
     image_formats = []
+    audio_formats = []
 
-    for v_url in mp4_urls:
-        height = 720
-        if "1080p" in v_url or "1080w" in v_url:
-            height = 1080
-        elif "720p" in v_url or "720w" in v_url:
-            height = 720
-        elif "540p" in v_url or "480p" in v_url:
-            height = 480
-        elif "360p" in v_url:
-            height = 360
-
+    for height in sorted(mp4_by_res.keys(), reverse=True):
+        v_url = mp4_by_res[height]
         combined_formats.append({
-            "format_id": f"direct:{v_url}",
+            "format_id": f"direct::{v_url}",
             "ext": "MP4",
-            "quality": f"{height}p",
+            "quality": f"{height}p HD" if height >= 720 else f"{height}p",
             "height": height,
             "fps": 30,
             "category": "combined",
@@ -360,6 +430,25 @@ def extract_pinterest_pin(url: str):
             "badge": "FHD" if height >= 1080 else ("HD" if height >= 720 else "SD"),
         })
 
+    # Add MP3 audio options derived directly from the top direct MP4 URL (so MP3 extraction never touches broken m3u8 playlists!)
+    if combined_formats:
+        top_mp4 = combined_formats[0]["direct_url"]
+        for kbps in (320, 192, 128):
+            audio_formats.append({
+                "format_id": f"pin_mp3::{kbps}::{top_mp4}",
+                "ext": "MP3",
+                "quality": f"{kbps} kbps",
+                "abr": kbps,
+                "category": "audio",
+                "has_audio": True,
+                "has_video": False,
+                "filesize": None,
+                "filesize_str": "MP3 Audio",
+                "direct_url": "",
+                "label": f"MP3 {kbps}kbps",
+                "badge": "MP3",
+            })
+
     for img_url in orig_images[:4]:
         ext_match = re.search(r"\.([a-zA-Z0-9]+)(?:\?|$)", img_url)
         ext = (ext_match.group(1) if ext_match else "jpg").upper()
@@ -371,7 +460,7 @@ def extract_pinterest_pin(url: str):
         badge = "GIF" if is_gif else ("HD" if is_orig else "IMG")
 
         fmt_entry = {
-            "format_id": f"direct:{img_url}",
+            "format_id": f"direct::{img_url}",
             "ext": ext,
             "quality": quality_label,
             "height": 1080 if is_orig else 736,
@@ -392,18 +481,18 @@ def extract_pinterest_pin(url: str):
             image_formats.append(fmt_entry)
 
     if not combined_formats and not image_formats:
-        raise ValueError("Could not find downloadable video, GIF, or image on this Pinterest link.")
+        raise ValueError("Could not find downloadable video, GIF, or image on this Pinterest link. Make sure the Pin is public.")
 
     if not thumbnail and orig_images:
         thumbnail = orig_images[0]
 
-    return {
+    payload = {
         "id": pin_id,
         "title": title,
         "uploader": uploader,
         "thumbnail": thumbnail,
         "duration": 0,
-        "duration_str": "Pin",
+        "duration_str": "Video Pin" if mp4_by_res else "Pin",
         "view_count": None,
         "webpage_url": url,
         "extractor": "Pinterest",
@@ -411,9 +500,11 @@ def extract_pinterest_pin(url: str):
         "formats": {
             "combined": combined_formats,
             "video_only": image_formats,
-            "audio": [],
+            "audio": audio_formats,
         },
     }
+    _cache_set_info(url, payload, {})
+    return payload
 
 
 def extract_amazon_product(url: str):
@@ -2157,7 +2248,7 @@ def render_seo_page(req_path):
         "instagram": ("📸 Instagram Sample Video", "https://www.instagram.com/reel/DfznlitzL1O/", "sf-sample-chip sf-chip-ig"),
         "facebook": ("📘 Facebook Sample Video", "https://www.facebook.com/facebook/videos/10153231379946729/", "sf-sample-chip sf-chip-fb"),
         "twitter": ("𝕏 Twitter / X Sample", "https://x.com/NASA/status/2105842656429432894", "sf-sample-chip sf-chip-tw"),
-        "pinterest": ("📌 Pinterest Sample Pin", "https://www.pinterest.com/pin/58969076305194654/", "sf-sample-chip sf-chip-pin"),
+        "pinterest": ("📌 Pinterest Sample Pin", "https://www.pinterest.com/pin/664281013778109217/", "sf-sample-chip sf-chip-pin"),
         "snapchat": ("👻 Snapchat Sample", "https://www.snapchat.com/spotlight/W7_EDlXWTBiXAEEniNoMPwAAYYWtidGhudGZpAX1TKn0JAX1TKnXJAAAAAA", "sf-sample-chip sf-chip-snap"),
         "amazon": ("🛒 Amazon Sample Video", "https://www.amazon.co.uk/dp/B098XNCHLD", "sf-sample-chip sf-chip-amz"),
         "alibaba": ("📦 Alibaba Sample Video", "https://www.alibaba.com/product-detail/Kids-Entertainment-Bouncer-Bouncy-Castle-Waterslide_1601271126969.html", "sf-sample-chip sf-chip-ali"),
@@ -3929,6 +4020,12 @@ def get_video_info():
         except Exception:
             pass
 
+    if is_pinterest_url(raw_url) or is_pinterest_url(url):
+        try:
+            return jsonify(extract_pinterest_pin(url))
+        except Exception:
+            pass
+
     # ULTRA-FAST PATH for YouTube: oEmbed returns title, channel & HD thumbnail in ~200ms (10-20x faster than full yt-dlp webpage parse!)
     if is_youtube_url(url):
         yt_fast_m = re.search(r"(?:v=|youtu\.be/|shorts/|embed/|live/)([A-Za-z0-9_-]{11})", url)
@@ -4755,6 +4852,45 @@ def download_stream():
             shutil.rmtree(r_dir, ignore_errors=True)
             return jsonify({"error": f"Reddit download failed: {rd_e}"}), 500
 
+    # FAST PATH 0B: Direct Pinterest MP4 -> MP3 audio conversion (immune to m3u8 empty file errors)
+    if (format_id or "").startswith("pin_mp3::"):
+        parts = format_id.split("::", 2)
+        p_kbps = parts[1] if len(parts) > 1 else "192"
+        p_mp4_url = parts[2] if len(parts) > 2 else ""
+        if p_mp4_url and FFMPEG_PATH:
+            p_dir = os.path.join(tempfile.gettempdir(), f"pin_{uuid.uuid4().hex[:10]}")
+            os.makedirs(p_dir, exist_ok=True)
+            try:
+                in_p = os.path.join(p_dir, "in.mp4")
+                out_p = os.path.join(p_dir, "out.mp3")
+                with urllib.request.urlopen(urllib.request.Request(p_mp4_url, headers={"User-Agent": BROWSER_UA}), timeout=20) as pr:
+                    with open(in_p, "wb") as pf:
+                        shutil.copyfileobj(pr, pf)
+                subprocess.run(
+                    [FFMPEG_PATH, "-y", "-loglevel", "error", "-i", in_p, "-vn", "-acodec", "libmp3lame", "-b:a", f"{p_kbps}k", out_p],
+                    check=True,
+                    timeout=20,
+                )
+                f_sz = os.path.getsize(out_p)
+                def stream_pin_mp3():
+                    try:
+                        with open(out_p, "rb") as fh:
+                            while True:
+                                ch = fh.read(524288)
+                                if not ch:
+                                    break
+                                yield ch
+                    finally:
+                        shutil.rmtree(p_dir, ignore_errors=True)
+                return Response(stream_with_context(stream_pin_mp3()), status=200, mimetype="audio/mpeg", headers={
+                    "Content-Disposition": f'attachment; filename="{safe_title}.mp3"',
+                    "Content-Length": str(f_sz),
+                    "Cache-Control": "no-store",
+                })
+            except Exception as pm_e:
+                shutil.rmtree(p_dir, ignore_errors=True)
+                return jsonify({"error": f"Pinterest MP3 conversion failed: {pm_e}"}), 500
+
     # Unwrap hls: prefix so yt-dlp downloads the direct m3u8 playlist rather than the product webpage
     if (format_id or "").startswith("hls:"):
         url = format_id.split("hls:", 1)[1]
@@ -4768,6 +4904,21 @@ def download_stream():
     if direct_url and direct_url.startswith(("http://", "https://")) and not any(x in direct_url for x in ["googlevideo.com", "hls_playlist", ".m3u8"]):
         try:
             return _stream_remote_media(direct_url, f"{safe_title}.{ext_out}", use_proxy=False)
+        except Exception:
+            if "/originals/" in direct_url:
+                try:
+                    fb_img = direct_url.replace("/originals/", "/736x/")
+                    return _stream_remote_media(fb_img, f"{safe_title}.{ext_out}", use_proxy=False)
+                except Exception:
+                    pass
+
+    # Safety net: if a Pinterest URL reached download-stream with an old cached HLS format_id, extract the direct MP4 and stream it!
+    if is_pinterest_url(url) and not is_audio_only:
+        try:
+            pin_payload = extract_pinterest_pin(url)
+            pin_comb = (pin_payload.get("formats") or {}).get("combined") or []
+            if pin_comb and pin_comb[0].get("direct_url"):
+                return _stream_remote_media(pin_comb[0]["direct_url"], f"{safe_title}.{ext_out}", use_proxy=False)
         except Exception:
             pass
 
