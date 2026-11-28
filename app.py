@@ -125,8 +125,8 @@ def get_proxy_list():
 
 
 def advance_proxy(err_str: str = ""):
-    """Advance to next proxy in pool, or suspend proxy pool for 30 min on 402 Payment Required."""
-    if err_str and ("402" in err_str or "Payment Required" in err_str):
+    """Advance to next proxy in pool, or suspend proxy pool for 30 min on 402 Payment Required or 407 Proxy Auth errors."""
+    if err_str and any(k in err_str for k in ("402", "Payment Required", "407", "Proxy Authentication Required")):
         _PROXY_DEAD_UNTIL[0] = time.time() + 1800
     _ACTIVE_PROXY_IDX[0] += 1
 
@@ -5065,24 +5065,55 @@ def download_stream():
                         os.remove(os.path.join(job_dir, leftover))
                     except Exception:
                         pass
-                if "402" in str(att_e) or "Payment Required" in str(att_e):
+                if any(k in str(att_e) for k in ("402", "Payment Required", "407", "Proxy Authentication Required")):
                     break
         if last_exc:
             raise last_exc
     except Exception as e:
-        try:
-            fb_opts = get_base_ydl_opts(url, allow_proxy=is_youtube_url(url))
-            fb_opts.update({
-                "format": target_format if not is_youtube_url(url) else "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[ext=mp4]/18/best",
-                "outtmpl": outtmpl,
-            })
-            if FFMPEG_PATH and not is_audio_only:
-                fb_opts["merge_output_format"] = "mp4"
-            with yt_dlp.YoutubeDL(fb_opts) as ydl:
-                ydl.download([url])
-        except Exception as fb_err:
+        fb_success = False
+        fb_last_err = e
+        # Try proxy-free extraction across resilient YouTube clients when proxy returns 407/402 or fails
+        fallback_attempts = [
+            (False, ["android_vr", "android"], "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[ext=mp4]/18/best"),
+            (False, ["android", "web_embedded"], "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/18/best"),
+            (False, ["ios", "mweb"], "18/best[ext=mp4]/best"),
+        ] if is_youtube_url(url) else [(False, None, target_format)]
+
+        for use_px, client_list, fmt_sel in fallback_attempts:
+            try:
+                for leftover in os.listdir(job_dir):
+                    try:
+                        os.remove(os.path.join(job_dir, leftover))
+                    except Exception:
+                        pass
+                fb_opts = get_base_ydl_opts(url, allow_proxy=use_px)
+                fb_opts.update({
+                    "format": "bestaudio[ext=m4a]/bestaudio/best" if is_audio_only else fmt_sel,
+                    "outtmpl": outtmpl,
+                })
+                if client_list and is_youtube_url(url):
+                    fb_opts["extractor_args"] = {"youtube": {"player_client": client_list}}
+                if FFMPEG_PATH and is_audio_only and (ext_hint == "mp3" or "mp3" in format_id):
+                    mp3_kbps = "192"
+                    m_kbps = re.search(r"(320|256|192|128)", format_id)
+                    if m_kbps:
+                        mp3_kbps = m_kbps.group(1)
+                    fb_opts["postprocessors"] = [{
+                        "key": "FFmpegExtractAudio",
+                        "preferredcodec": "mp3",
+                        "preferredquality": mp3_kbps,
+                    }]
+                elif FFMPEG_PATH and not is_audio_only:
+                    fb_opts["merge_output_format"] = "mp4"
+                with yt_dlp.YoutubeDL(fb_opts) as ydl:
+                    ydl.download([url])
+                fb_success = True
+                break
+            except Exception as fb_err:
+                fb_last_err = fb_err
+        if not fb_success:
             shutil.rmtree(job_dir, ignore_errors=True)
-            return jsonify({"error": f"Download failed: {fb_err}"}), 500
+            return jsonify({"error": f"Download failed: {fb_last_err}"}), 500
 
     files = [
         os.path.join(job_dir, f)
