@@ -309,42 +309,61 @@
         throw new Error(data.error || "Could not retrieve video stream from URL.");
       }
 
-      // Find best direct playable stream
-      let directUrl = null;
+      // Find best playable format (prefer 480p/360p/720p H.264 MP4 for fast seeking & canvas frame extraction)
       const combined = (data.formats && data.formats.combined) || [];
       const videoOnly = (data.formats && data.formats.video_only) || [];
-
-      // 1. Try combined formats (e.g. 720p or 360p) with audio+video
-      for (const f of combined) {
-        const u = f.direct_url || f.url;
-        if (u) {
-          directUrl = u;
-          break;
-        }
-      }
-
-      // 2. Fall back to video_only formats if no combined format
-      if (!directUrl) {
-        for (const f of videoOnly) {
-          const u = f.direct_url || f.url;
-          if (u) {
-            directUrl = u;
-            break;
-          }
-        }
-      }
+      const allVideoFmts = [...combined, ...videoOnly].filter((f) => !f.is_image && (f.ext || "MP4").toUpperCase() !== "JPG" && (f.ext || "MP4").toUpperCase() !== "PNG");
 
       const title = data.title || "video";
-      if (directUrl) {
-        // If direct stream is external (e.g. googlevideo, cdn, tiktok), proxy it through VidZova with CORS headers
-        // so HTML5 canvas can read and export keyframes without cross-origin security restrictions
-        const playableUrl = directUrl.startsWith("http")
-          ? `/api/proxy-video?url=${encodeURIComponent(directUrl)}`
-          : directUrl;
-        loadVideoSource(playableUrl, title);
-      } else {
-        showError("Stream Not Available", "Could not resolve a playable stream for this video. Please download the video with VidZova, then drag & drop it here for complete 60fps scene extraction!");
+      let chosenFmt = null;
+      // Prefer 480p or 360p for fast Scene Extractor loading, falling back to 720p or first available video format
+      chosenFmt =
+        allVideoFmts.find((f) => f.height && f.height <= 480 && f.height >= 360) ||
+        allVideoFmts.find((f) => f.height && f.height <= 720) ||
+        allVideoFmts[0];
+
+      if (!chosenFmt) {
+        showError("Stream Not Available", "Could not resolve a playable video stream for this link. Please try a public video URL or upload an MP4 file.");
+        return;
       }
+
+      const directUrl = chosenFmt.direct_url || chosenFmt.url || "";
+      const isDirectStatic =
+        directUrl &&
+        directUrl.startsWith("http") &&
+        !directUrl.includes("googlevideo.com") &&
+        !directUrl.includes(".m3u8");
+
+      const params = new URLSearchParams({
+        url: data.webpage_url || url,
+        format_id: chosenFmt.format_id || "18/bestvideo[height<=480][vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        title: title,
+        ext: "mp4",
+      });
+      if (isDirectStatic) {
+        params.set("direct_url", directUrl);
+      }
+
+      loadUrlBtn.innerHTML = `<span>Fetching stream...</span>`;
+      const streamResp = await fetch(`/api/download-stream?${params.toString()}`, { cache: "no-store" });
+      const ctype = (streamResp.headers.get("content-type") || "").toLowerCase();
+      if (!streamResp.ok || ctype.includes("application/json")) {
+        let errMsg = "Could not load playable stream for this video.";
+        try {
+          const ej = await streamResp.json();
+          if (ej && ej.error) errMsg = ej.error;
+        } catch {}
+        throw new Error(errMsg);
+      }
+
+      const videoBlob = await streamResp.blob();
+      if (!videoBlob || videoBlob.size < 5000) {
+        throw new Error("Received empty video stream. Please try another link or upload the MP4 directly.");
+      }
+
+      // Load as local ObjectURL for 100% CORS-free, instant 60fps seeking & canvas keyframe extraction!
+      const blobUrl = URL.createObjectURL(videoBlob);
+      loadVideoSource(blobUrl, `${title}.mp4`);
     } catch (err) {
       showError("Link Extraction Error", err.message || "Failed to load video from link.");
     } finally {
